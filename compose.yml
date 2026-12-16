@@ -1,0 +1,10 @@
+services:
+  openwrt-control:
+    build: .
+    ports:
+      - "8728:8728"
+    environment:
+      - OPENWRT_CONTROL_PASSWORD=changeme
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped

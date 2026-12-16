@@ -67,6 +67,11 @@ def get_conn() -> sqlite3.Connection:
         _conn.row_factory = sqlite3.Row
         _conn.executescript(SCHEMA)
         try:
+            _conn.execute("ALTER TABLE schedules ADD COLUMN cron_pushed INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
+        _conn.commit()
+        try:
             os.chmod(DB_PATH, 0o600)
         except OSError:
             pass
@@ -161,7 +166,7 @@ def list_schedules(router_id: int | None = None) -> list[dict]:
 
 
 def update_schedule(schedule_id: int, fields: dict) -> None:
-    allowed = ("name", "target_type", "target", "days", "start_time", "end_time", "enabled")
+    allowed = ("name", "target_type", "target", "days", "start_time", "end_time", "enabled", "cron_pushed")
     sets, params = [], []
     for key, value in fields.items():
         if key in allowed and value is not None:

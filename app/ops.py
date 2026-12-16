@@ -309,6 +309,153 @@ def set_wifi_iface_enabled_silent(router: dict, section: str, enabled: bool) -> 
     _run(router, rpc_fn, f"uci set wireless.{section}.disabled='{'0' if enabled else '1'}';uci commit wireless;wifi reload")
 
 
+# ---- bandwidth (interface counters, rates computed by the caller) ----
+
+def interface_stats(router: dict) -> dict:
+    """Per-interface byte counters via ubus network.device status."""
+    def collect(rpc: LuciRpc) -> dict:
+        data = rpc.call_authed("network.device", "status")
+        devices = data.get("devices", {}) if isinstance(data, dict) else {}
+        out = {}
+        for name, dev in devices.items():
+            stats = (dev or {}).get("statistics") or {}
+            if stats:
+                out[name] = {
+                    "rx_bytes": stats.get("rx_bytes", 0),
+                    "tx_bytes": stats.get("tx_bytes", 0),
+                    "up": bool((dev or {}).get("up")),
+                }
+        return out
+
+    return _run(router, collect)
+
+
+def compute_rates(prev: tuple | None, cur: tuple) -> dict:
+    """prev/cur are (timestamp, {device: {rx_bytes, tx_bytes}}).
+    Returns {device: {rx_bps, tx_bps}} or None rates when no baseline exists."""
+    now_ts, cur_stats = cur
+    out = {}
+    for name, s in cur_stats.items():
+        rates = {"rx_bps": None, "tx_bps": None, "rx_bytes": s["rx_bytes"], "tx_bytes": s["tx_bytes"]}
+        if prev is not None and name in prev[1]:
+            dt = now_ts - prev[0]
+            if dt > 0:
+                p = prev[1][name]
+                rates["rx_bps"] = max(0, s["rx_bytes"] - p["rx_bytes"]) / dt
+                rates["tx_bps"] = max(0, s["tx_bytes"] - p["tx_bytes"]) / dt
+        out[name] = rates
+    return out
+
+
+# ---- schedule cron push (router-side enforcement) ----
+
+def _render_schedule_script(schedule: dict) -> str:
+    """ash script installed on the router; `on` = enforce block, `off` = clear."""
+    sid = schedule["id"]
+    if schedule["target_type"] == "device_mac":
+        name = f"owcsched{sid}"
+        mac = schedule["target"].lower()
+        return f"""#!/bin/sh
+# Managed by OpenWrt Control - schedule {sid}. Do not edit.
+NAME='{name}'
+MAC='{mac}'
+IDX=$(uci show firewall | grep "name='$NAME'" | head -n 1 | sed -n 's/^firewall\\.\\@rule\\[\\([0-9]*\\)\\]\\.name=.*/\\1/p')
+if [ -n "$IDX" ]; then
+  RULE="@rule[$IDX]"
+else
+  RULE=$(uci add firewall rule)
+  uci set firewall.$RULE.name="$NAME"
+  uci set firewall.$RULE.src=lan
+  uci set firewall.$RULE.dest=wan
+  uci set firewall.$RULE.src_mac="$MAC"
+  uci set firewall.$RULE.proto=all
+  uci set firewall.$RULE.target=REJECT
+fi
+if [ "$1" = "on" ]; then
+  uci set firewall.$RULE.enabled=1
+else
+  uci set firewall.$RULE.enabled=0
+fi
+uci commit firewall
+fw4 reload
+"""
+    return f"""#!/bin/sh
+# Managed by OpenWrt Control - schedule {sid}. Do not edit.
+IFACE='{schedule['target']}'
+if [ "$1" = "on" ]; then D=1; else D=0; fi
+uci set wireless.$IFACE.disabled=$D
+uci commit wireless
+wifi reload
+"""
+
+
+def _render_cron_lines(schedule: dict) -> list[str]:
+    """Two cron lines per schedule. Our days are Mon=0..Sun=6; cron is Sun=0..Sat=6.
+    Overnight windows end on the day after the start day."""
+    path = f"/usr/bin/owc-sched-{schedule['id']}"
+    start_h, start_m = (int(x) for x in schedule["start_time"].split(":"))
+    end_h, end_m = (int(x) for x in schedule["end_time"].split(":"))
+    days = sorted(set(schedule["days"]))
+    overnight = schedule["start_time"] > schedule["end_time"]
+    start_dow = ",".join(str((d + 1) % 7) for d in days)
+    end_days = {(d + 1) % 7 for d in days}
+    end_dow = ",".join(str(d) for d in sorted(end_days))
+    return [
+        f"{start_m} {start_h} * * {start_dow} {path} on",
+        f"{end_m} {end_h} * * {end_dow} {path} off",
+    ]
+
+
+def push_schedule(router: dict, schedule: dict) -> list[str]:
+    """Install the schedule script and cron lines on the router, so the block
+    schedule is enforced even while this app is down. Requires SSH."""
+    if not router.get("use_ssh"):
+        raise OpError("schedule push requires SSH enabled for this router")
+    if schedule["start_time"] == schedule["end_time"]:
+        raise OpError("a zero-length window cannot be pushed to the router")
+    script_path = f"/usr/bin/owc-sched-{schedule['id']}"
+    script = _render_schedule_script(schedule)
+    lines = _render_cron_lines(schedule)
+    ssh = _ssh_for(router)
+    ssh.run_raw(
+        f"cat > {script_path} <<'OWC_EOF'\n{script}OWC_EOF\nchmod +x {script_path}"
+    )
+    ssh.run_raw(
+        "\n".join(
+            [f"sed -i '\\|{script_path}|d' /etc/crontabs/root"]
+            + [f"echo '{line}' >> /etc/crontabs/root" for line in lines]
+            + ["/etc/init.d/cron restart"]
+        )
+    )
+    db.update_schedule(schedule["id"], {"cron_pushed": True})
+    db.audit(router["id"], router["name"], "schedule.push",
+             f"{schedule['name']} cron installed: {lines}")
+    return lines
+
+
+def remove_schedule_from_router(router: dict, schedule: dict) -> None:
+    """Remove the cron lines, script and (for MAC rules) the firewall rule."""
+    if not router.get("use_ssh"):
+        raise OpError("schedule removal requires SSH enabled for this router")
+    script_path = f"/usr/bin/owc-sched-{schedule['id']}"
+    cleanup = [
+        f"sed -i '\\|{script_path}|d' /etc/crontabs/root",
+        "/etc/init.d/cron restart",
+    ]
+    if schedule["target_type"] == "device_mac":
+        name = f"owcsched{schedule['id']}"
+        cleanup += [
+            f"IDX=$(uci show firewall | grep \"name='{name}'\" | head -n 1 | sed -n 's/^firewall\\.\\@rule\\[\\([0-9]*\\)\\]\\.name=.*/\\1/p')",
+            'if [ -n "$IDX" ]; then uci delete firewall.@rule[$IDX]; uci commit firewall; fw4 reload; fi',
+        ]
+    cleanup.append(f"rm -f {script_path}")
+    result = _ssh_for(router).run_raw("\n".join(cleanup))
+    if result["exit_code"] != 0:
+        raise OpError(f"cleanup failed on router: {result['stderr'].strip()}")
+    db.update_schedule(schedule["id"], {"cron_pushed": False})
+    db.audit(router["id"], router["name"], "schedule.unpush", f"{schedule['name']} cron removed")
+
+
 def run_ssh(router: dict, command: str) -> dict:
     cmd = validate_command(command)
     result = _ssh_for(router).run(cmd)
@@ -322,5 +469,7 @@ __all__ = [
     "status", "devices", "list_wifi", "set_wifi_enabled", "reboot",
     "list_firewall", "add_port_forward", "delete_firewall_section",
     "set_rule_enabled", "set_device_block", "set_wifi_iface_enabled_silent",
-    "run_ssh",
+    "run_ssh", "interface_stats", "compute_rates",
+    "push_schedule", "remove_schedule_from_router",
+    "_render_cron_lines", "_render_schedule_script",
 ]

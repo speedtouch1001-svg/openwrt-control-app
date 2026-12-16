@@ -23,6 +23,7 @@
       <button id="add-router-btn" class="ghost">+ Add router</button>
       <nav class="tabs">
         <button data-tab="overview" class="active">Overview</button>
+        <button data-tab="bandwidth">Bandwidth</button>
         <button data-tab="wifi">WiFi</button>
         <button data-tab="parental">Parental</button>
         <button data-tab="firewall">Firewall</button>
@@ -41,6 +42,19 @@
         </tr></thead><tbody></tbody></table>
       </section>
 
+      <section id="tab-bandwidth" class="tab">
+        <h2>Bandwidth</h2>
+        <p class="hint">Router interface throughput, sampled between polls. WiFi link rates are the negotiated rate of each connected station.</p>
+        <h3>Interfaces</h3>
+        <table id="bw-table"><thead><tr>
+          <th>Interface</th><th>RX</th><th>TX</th><th>Total RX</th><th>Total TX</th>
+        </tr></thead><tbody></tbody></table>
+        <h3>WiFi link rates</h3>
+        <table id="rates-table"><thead><tr>
+          <th>Device</th><th>MAC</th><th>Radio</th><th>RX rate</th><th>TX rate</th><th>Signal</th>
+        </tr></thead><tbody></tbody></table>
+      </section>
+
       <section id="tab-wifi" class="tab">
         <h2>WiFi networks</h2>
         <table id="wifi-table"><thead><tr>
@@ -50,7 +64,7 @@
 
       <section id="tab-parental" class="tab">
         <h2>Parental controls</h2>
-        <p class="hint">Schedules block a device by MAC (firewall rule) or switch a WiFi interface off during the window. Overnight windows (e.g. 22:00–07:00) are supported. Times are server-local.</p>
+        <p class="hint">Schedules block a device by MAC (firewall rule) or switch a WiFi interface off during the window. Overnight windows (e.g. 22:00–07:00) are supported. Times are server-local. "Push to router" installs the schedule as cron on the router, so it keeps working while this app is down (requires SSH enabled on the router).</p>
         <form id="schedule-form" class="inline-form">
           <input name="name" placeholder="Name (e.g. Kids bedtime)" required>
           <select name="target_type">
@@ -65,7 +79,7 @@
           <button type="submit">Add schedule</button>
         </form>
         <table id="schedules-table"><thead><tr>
-          <th>Name</th><th>Target</th><th>Days</th><th>Window</th><th>Status</th><th></th>
+          <th>Name</th><th>Target</th><th>Days</th><th>Window</th><th>Status</th><th>Router cron</th><th></th>
         </tr></thead><tbody></tbody></table>
       </section>
 

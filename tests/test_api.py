@@ -119,3 +119,30 @@ def test_port_forward_validation(client, auth, router_row, monkeypatch):
     })
     assert resp.status_code == 201
     assert resp.json()["section"] == "@redirect[0]"
+
+
+def test_bandwidth_endpoint(client, auth, router_row, monkeypatch):
+    import app.main as m
+
+    rid = router_row["id"]
+    fake = {"eth0": {"rx_bytes": 1000, "tx_bytes": 500, "up": True}}
+    monkeypatch.setattr(ops, "interface_stats", lambda r: fake)
+    monkeypatch.setattr(m, "ops", ops)
+    resp = client.get(f"/api/routers/{rid}/bandwidth", headers=auth)
+    assert resp.status_code == 200
+    eth = resp.json()["interfaces"]["eth0"]
+    assert eth["rx_bps"] is None  # first sample has no baseline
+    eth2 = client.get(f"/api/routers/{rid}/bandwidth", headers=auth).json()["interfaces"]["eth0"]
+    assert eth2["rx_bps"] == 0.0  # identical counters between samples
+    assert eth2["rx_bytes"] == 1000
+
+
+def test_schedule_push_endpoint(client, auth, router_row, monkeypatch):
+    rid = router_row["id"]
+    sched = client.post("/api/schedules", headers=auth, json={
+        "router_id": rid, "name": "n", "target_type": "device_mac",
+        "target": "AA:BB:CC:00:00:09", "start_time": "22:00", "end_time": "07:00",
+    }).json()
+    resp = client.post(f"/api/schedules/{sched['id']}/push", headers=auth)
+    assert resp.status_code == 502  # router has no SSH enabled
+    assert "SSH" in resp.json()["detail"]

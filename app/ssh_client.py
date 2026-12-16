@@ -79,6 +79,11 @@ class SshRouter:
 
     def run(self, command: str) -> dict:
         cmd = validate_command(command)
+        return self.run_raw(cmd)
+
+    def run_raw(self, command: str) -> dict:
+        """Run a command without the allowlist. Only for app-generated commands
+        (schedule cron push); never pass user input here."""
         client = self._connect()
         try:
             _, stdout, stderr = client.exec_command(cmd, timeout=self.timeout)
