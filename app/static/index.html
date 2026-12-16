@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenWrt Control</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div id="login-view" class="hidden">
+    <form id="login-form" class="login-card">
+      <h1>OpenWrt Control</h1>
+      <input type="password" id="login-password" placeholder="App password" autocomplete="current-password">
+      <button type="submit">Sign in</button>
+      <p id="login-error" class="error"></p>
+    </form>
+  </div>
+
+  <div id="app-view" class="hidden">
+    <aside class="sidebar">
+      <h1 class="logo">📶 OpenWrt Control</h1>
+      <nav id="router-list"></nav>
+      <button id="add-router-btn" class="ghost">+ Add router</button>
+      <nav class="tabs">
+        <button data-tab="overview" class="active">Overview</button>
+        <button data-tab="wifi">WiFi</button>
+        <button data-tab="parental">Parental</button>
+        <button data-tab="firewall">Firewall</button>
+        <button data-tab="advanced">Advanced</button>
+        <button data-tab="audit">Audit log</button>
+      </nav>
+    </aside>
+
+    <main id="main">
+      <section id="tab-overview" class="tab active">
+        <h2>Overview</h2>
+        <div id="status-cards" class="cards"></div>
+        <h3>Connected devices</h3>
+        <table id="devices-table"><thead><tr>
+          <th>Device</th><th>IP</th><th>MAC</th><th>Connection</th><th>Signal</th>
+        </tr></thead><tbody></tbody></table>
+      </section>
+
+      <section id="tab-wifi" class="tab">
+        <h2>WiFi networks</h2>
+        <table id="wifi-table"><thead><tr>
+          <th>SSID</th><th>Radio</th><th>Mode</th><th>Encryption</th><th>State</th><th></th>
+        </tr></thead><tbody></tbody></table>
+      </section>
+
+      <section id="tab-parental" class="tab">
+        <h2>Parental controls</h2>
+        <p class="hint">Schedules block a device by MAC (firewall rule) or switch a WiFi interface off during the window. Overnight windows (e.g. 22:00–07:00) are supported. Times are server-local.</p>
+        <form id="schedule-form" class="inline-form">
+          <input name="name" placeholder="Name (e.g. Kids bedtime)" required>
+          <select name="target_type">
+            <option value="device_mac">Block device (MAC)</option>
+            <option value="wifi_iface">Disable WiFi interface</option>
+          </select>
+          <input name="target" placeholder="AA:BB:CC:DD:EE:FF or default_radio0" required>
+          <label>Days</label>
+          <div id="day-picker" class="day-picker"></div>
+          <input name="start_time" type="time" value="22:00" required>
+          <input name="end_time" type="time" value="07:00" required>
+          <button type="submit">Add schedule</button>
+        </form>
+        <table id="schedules-table"><thead><tr>
+          <th>Name</th><th>Target</th><th>Days</th><th>Window</th><th>Status</th><th></th>
+        </tr></thead><tbody></tbody></table>
+      </section>
+
+      <section id="tab-firewall" class="tab">
+        <h2>Firewall</h2>
+        <h3>Port forwards</h3>
+        <form id="forward-form" class="inline-form">
+          <input name="name" placeholder="Name" required>
+          <select name="proto"><option>tcp</option><option>udp</option><option selected>tcp udp</option></select>
+          <input name="src_port" placeholder="WAN port" required>
+          <input name="dest_ip" placeholder="Dest IP" required>
+          <input name="dest_port" placeholder="Dest port" required>
+          <button type="submit">Add forward</button>
+        </form>
+        <table id="forwards-table"><thead><tr>
+          <th>Name</th><th>Proto</th><th>WAN port</th><th>To</th><th>Enabled</th><th></th>
+        </tr></thead><tbody></tbody></table>
+        <h3>Traffic rules</h3>
+        <table id="rules-table"><thead><tr>
+          <th>Name</th><th>Source</th><th>Dest</th><th>Proto</th><th>Action</th><th>Enabled</th><th></th>
+        </tr></thead><tbody></tbody></table>
+      </section>
+
+      <section id="tab-advanced" class="tab">
+        <h2>Advanced (SSH)</h2>
+        <p class="hint">Runs an allowlisted command on the router over SSH: uci, wifi reload, iwinfo, logread, ubus call, cat configs. No shell chaining.</p>
+        <form id="ssh-form" class="inline-form">
+          <input name="command" placeholder="e.g. uci show wireless" required>
+          <button type="submit">Run</button>
+        </form>
+        <pre id="ssh-output" class="terminal">// output</pre>
+        <h3>Danger zone</h3>
+        <button id="reboot-btn" class="danger">Reboot router</button>
+      </section>
+
+      <section id="tab-audit" class="tab">
+        <h2>Audit log</h2>
+        <table id="audit-table"><thead><tr>
+          <th>Time</th><th>Router</th><th>Action</th><th>Detail</th><th>Result</th>
+        </tr></thead><tbody></tbody></table>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="router-dialog">
+    <form id="router-form" method="dialog">
+      <h2>Add router</h2>
+      <label>Name <input name="name" required></label>
+      <label>Host / IP <input name="host" required placeholder="192.168.1.1"></label>
+      <label>Username <input name="username" value="root"></label>
+      <label>Password <input name="password" type="password" autocomplete="off"></label>
+      <label><input type="checkbox" name="use_https"> Use HTTPS for RPC</label>
+      <label><input type="checkbox" name="use_ssh"> Use SSH fallback for advanced ops</label>
+      <div class="row">
+        <label>RPC port <input name="rpc_port" type="number" placeholder="80"></label>
+        <label>SSH port <input name="ssh_port" type="number" placeholder="22"></label>
+      </div>
+      <p class="hint">Requires rpcd + luci-mod-rpc (or uhttpd-mod-ubus) on the router for the RPC path, and dropbear for SSH.</p>
+      <div class="row">
+        <button type="button" id="router-cancel" class="ghost">Cancel</button>
+        <button type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
