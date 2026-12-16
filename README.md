@@ -1,9 +1,10 @@
 # OpenWrt Control
 
 A self-hosted web app to control OpenWrt routers from one dashboard: see connected
-devices, toggle WiFi networks, reboot, manage port forwards and firewall rules, and
-set parental-control schedules (block a device by MAC or switch a WiFi interface on
-a weekly time window).
+devices, toggle WiFi networks, reboot, manage port forwards and firewall rules,
+watch per-interface bandwidth, and set parental-control schedules (block a device
+by MAC or switch a WiFi interface on a weekly time window — optionally installed
+as cron on the router itself).
 
 ## How it talks to your router
 
@@ -23,10 +24,20 @@ Enable the SSH fallback on a router to get both.
 
 ## Run it
 
+Bare Python:
+
 ```bash
 pip install -r requirements.txt
 OPENWRT_CONTROL_PASSWORD=choose-a-password uvicorn app.main:app --host 0.0.0.0 --port 8728
 ```
+
+Or with Docker:
+
+```bash
+docker compose up -d --build
+```
+
+Set a real password in `compose.yml` first. Data persists in `./data/`.
 
 Open `http://<this-host>:8728` and sign in with the app password.
 (Omit `OPENWRT_CONTROL_PASSWORD` to run without a login — only sensible on a
@@ -51,12 +62,32 @@ the router with commits):
 Windows support overnight spans (e.g. 22:00–07:00 attributed to the start day).
 Times are interpreted in the app server's local timezone.
 
+### Pushing schedules to the router (survives app downtime)
+
+By default schedules are enforced by the app. Clicking **Push to router** on a
+schedule installs a small script plus two cron lines on the router over SSH, so
+the block keeps working even while this app is off. The script manages its own
+firewall rule (named `owcsched<id>`) and the cron day mapping accounts for
+OpenWrt's Sunday=0 convention and overnight windows. Removing the push cleans up
+the cron lines, script and rule. Both enforcement paths are idempotent and safe
+to run together.
+
+## Bandwidth
+
+The Bandwidth tab samples ubus `network.device status` counters on every poll and
+computes RX/TX rates per router interface (rate = counter delta between polls),
+plus the negotiated link rate of each connected WiFi station. It shows live
+throughput, not historical accounting — restart the app and the first sample has
+no baseline.
+
 ## Safety model
 
 - Every write (WiFi toggle, firewall change, reboot, schedule apply, SSH run) is
   written to the audit log, visible in the UI.
 - Reboot, WiFi toggles and firewall deletes ask for confirmation in the UI.
-- SSH commands are allowlisted; no arbitrary shell.
+- SSH commands from the UI are allowlisted; no arbitrary shell. The cron-push
+  feature sends only app-generated scripts (never user input) through an
+  internal, non-allowlisted path.
 
 ## API
 
@@ -69,9 +100,11 @@ All endpoints live under `/api` (Bearer-token auth when a password is set):
 | POST | `/api/routers/{id}/test` | Connection test |
 | GET | `/api/routers/{id}/status` · `/devices` · `/wifi` · `/firewall` | Read state |
 | POST | `/api/routers/{id}/wifi/toggle` · `/reboot` · `/ssh` | Control |
+| GET | `/api/routers/{id}/bandwidth` | Interface throughput rates |
 | POST | `/api/routers/{id}/firewall/forwards` | Add port forward |
 | DELETE | `/api/routers/{id}/firewall/{config}/{section}` | Delete uci section |
 | GET/POST/PATCH/DELETE | `/api/schedules[/{id}]` | Parental schedules |
+| POST | `/api/schedules/{id}/push` · `/unpush` | Install/remove router-side cron |
 | GET | `/api/audit` | Audit log |
 
 ## Tests

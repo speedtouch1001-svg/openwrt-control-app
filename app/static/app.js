@@ -61,6 +61,7 @@ $$('.tabs button').forEach(btn => btn.addEventListener('click', () => {
 function loadTab(tab) {
   if (!currentRouterId && tab !== 'audit') return;
   if (tab === 'overview') loadOverview();
+  else if (tab === 'bandwidth') loadBandwidth();
   else if (tab === 'wifi') loadWifi();
   else if (tab === 'parental') loadSchedules();
   else if (tab === 'firewall') loadFirewall();
@@ -137,6 +138,50 @@ async function loadOverview() {
   } catch (err) { $('#devices-table tbody').innerHTML = `<tr><td colspan="5">Unavailable: ${esc(err.message)}</td></tr>`; }
 }
 
+// ---- bandwidth ----
+function fmtRate(bps) {
+  if (bps == null) return '—';
+  const kbit = bps * 8 / 1000;
+  if (kbit < 1000) return kbit.toFixed(0) + ' kbit/s';
+  if (kbit < 1000000) return (kbit / 1000).toFixed(1) + ' Mbit/s';
+  return (kbit / 1000000).toFixed(2) + ' Gbit/s';
+}
+function fmtBytes(b) {
+  if (b == null) return '—';
+  if (b < 1048576) return (b / 1024).toFixed(0) + ' KB';
+  if (b < 1073741824) return (b / 1048576).toFixed(1) + ' MB';
+  return (b / 1073741824).toFixed(2) + ' GB';
+}
+
+async function loadBandwidth() {
+  if (!currentRouterId) return;
+  try {
+    const { interfaces } = await api(`/api/routers/${currentRouterId}/bandwidth`);
+    $('#bw-table tbody').innerHTML = Object.entries(interfaces || {}).map(([name, i]) => `
+      <tr>
+        <td class="mono">${esc(name)}${i.up ? '' : ' <span class="badge off">down</span>'}</td>
+        <td>${fmtRate(i.rx_bps)}</td>
+        <td>${fmtRate(i.tx_bps)}</td>
+        <td>${fmtBytes(i.rx_bytes)}</td>
+        <td>${fmtBytes(i.tx_bytes)}</td>
+      </tr>`).join('') || '<tr><td colspan="5">No interface data</td></tr>';
+  } catch (err) { $('#bw-table tbody').innerHTML = `<tr><td colspan="5">Unavailable: ${esc(err.message)}</td></tr>`; }
+
+  try {
+    const { result } = await api(`/api/routers/${currentRouterId}/devices`);
+    const stations = (result.devices || []).filter(d => d.wifi && d.wifi.rx_rate_kbit != null);
+    $('#rates-table tbody').innerHTML = stations.map(d => `
+      <tr>
+        <td>${esc(d.hostname || '(unnamed)')}</td>
+        <td class="mono">${esc(d.mac)}</td>
+        <td>${esc(d.wifi.radio)}</td>
+        <td>${d.wifi.rx_rate_kbit ? (d.wifi.rx_rate_kbit / 1000).toFixed(0) + ' Mbit/s' : '—'}</td>
+        <td>${d.wifi.tx_rate_kbit ? (d.wifi.tx_rate_kbit / 1000).toFixed(0) + ' Mbit/s' : '—'}</td>
+        <td>${d.wifi.signal_dbm != null ? d.wifi.signal_dbm + ' dBm' : '—'}</td>
+      </tr>`).join('') || '<tr><td colspan="6">No WiFi stations with rate data</td></tr>';
+  } catch (err) { $('#rates-table tbody').innerHTML = `<tr><td colspan="6">Unavailable: ${esc(err.message)}</td></tr>`; }
+}
+
 // ---- wifi ----
 async function loadWifi() {
   if (!currentRouterId) return;
@@ -204,14 +249,25 @@ async function loadSchedules() {
       <td>${fmtDays(s.days)}</td>
       <td>${s.start_time} – ${s.end_time}</td>
       <td><span class="badge ${s.enabled ? 'on' : 'off'}">${s.enabled ? 'Active' : 'Paused'}</span></td>
+      <td><span class="badge ${s.cron_pushed ? 'on' : 'off'}">${s.cron_pushed ? 'On router' : 'App only'}</span></td>
       <td>
         <button class="small sched-toggle" data-id="${s.id}" data-enable="${s.enabled ? '0' : '1'}">${s.enabled ? 'Pause' : 'Resume'}</button>
+        <button class="small sched-push" data-id="${s.id}" data-pushed="${s.cron_pushed ? '1' : '0'}">${s.cron_pushed ? 'Remove from router' : 'Push to router'}</button>
         <button class="small danger sched-del" data-id="${s.id}">Delete</button>
       </td>
-    </tr>`).join('') || '<tr><td colspan="6">No schedules</td></tr>';
+    </tr>`).join('') || '<tr><td colspan="7">No schedules</td></tr>';
   $$('.sched-toggle', tbody).forEach(b => b.onclick = async () => {
     await api(`/api/schedules/${b.dataset.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: b.dataset.enable === '1' }) });
     loadSchedules();
+  });
+  $$('.sched-push', tbody).forEach(b => b.onclick = async () => {
+    const pushed = b.dataset.pushed === '1';
+    const path = pushed ? 'unpush' : 'push';
+    try {
+      await api(`/api/schedules/${b.dataset.id}/${path}`, { method: 'POST', body: '{}' });
+      toast(pushed ? 'Schedule removed from router' : 'Schedule installed on router (cron)');
+      loadSchedules();
+    } catch (err) { toast(err.message, true); }
   });
   $$('.sched-del', tbody).forEach(b => b.onclick = async () => {
     if (!confirm('Delete this schedule?')) return;
@@ -321,3 +377,4 @@ function refreshAll() { refreshRouters().then(loadActiveTab).catch(console.error
 
 if (token) { showApp(); refreshAll(); } else { showLogin(); }
 setInterval(() => { if (currentRouterId && $('#tab-overview').classList.contains('active')) loadOverview(); }, 15000);
+setInterval(() => { if (currentRouterId && $('#tab-bandwidth').classList.contains('active')) loadBandwidth(); }, 5000);

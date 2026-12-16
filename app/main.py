@@ -5,6 +5,7 @@ import asyncio
 import hmac
 import os
 import secrets
+import time
 import warnings
 from contextlib import asynccontextmanager
 
@@ -291,9 +292,63 @@ def patch_schedule(schedule_id: int, body: SchedulePatch):
 
 @app.delete("/api/schedules/{schedule_id}", status_code=204, dependencies=[Depends(require_auth)])
 def remove_schedule(schedule_id: int):
-    if not db.get_schedule(schedule_id):
+    schedule = db.get_schedule(schedule_id)
+    if not schedule:
         raise HTTPException(404, "schedule not found")
+    if schedule.get("cron_pushed"):
+        router = db.get_router(schedule["router_id"])
+        if router:
+            try:
+                ops.remove_schedule_from_router(router, schedule)
+            except (ops.OpError, SshError) as exc:
+                db.delete_schedule(schedule_id)
+                raise HTTPException(502, f"schedule deleted locally, but router cleanup failed: {exc}") from exc
     db.delete_schedule(schedule_id)
+
+
+@app.post("/api/schedules/{schedule_id}/push", dependencies=[Depends(require_auth)])
+def push_schedule(schedule_id: int):
+    schedule = db.get_schedule(schedule_id)
+    if not schedule:
+        raise HTTPException(404, "schedule not found")
+    router = _router(schedule["router_id"])
+    try:
+        lines = ops.push_schedule(router, schedule)
+    except (ops.OpError, RpcError, SshError) as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return {"ok": True, "cron_lines": lines}
+
+
+@app.post("/api/schedules/{schedule_id}/unpush", dependencies=[Depends(require_auth)])
+def unpush_schedule(schedule_id: int):
+    schedule = db.get_schedule(schedule_id)
+    if not schedule:
+        raise HTTPException(404, "schedule not found")
+    router = _router(schedule["router_id"])
+    try:
+        ops.remove_schedule_from_router(router, schedule)
+    except (ops.OpError, RpcError, SshError) as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return {"ok": True}
+
+
+# ---- bandwidth ----
+
+_bw_last: dict[int, tuple] = {}
+
+
+@app.get("/api/routers/{router_id}/bandwidth", dependencies=[Depends(require_auth)])
+def router_bandwidth(router_id: int):
+    router = _router(router_id)
+    now = time.time()
+    try:
+        stats = ops.interface_stats(router)
+    except (ops.OpError, RpcError, SshError) as exc:
+        raise HTTPException(502, str(exc)) from exc
+    cur = (now, stats)
+    rates = ops.compute_rates(_bw_last.get(router_id), cur)
+    _bw_last[router_id] = cur
+    return {"interfaces": rates}
 
 
 # ---- audit ----
